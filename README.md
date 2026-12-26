@@ -157,11 +157,17 @@ curl -L -o rtl8761bu_fw.bin https://git.kernel.org/pub/scm/linux/kernel/git/firm
 ```
 
 `muse-win-pair` を実行するフォルダ（このリポジトリの直下）に置くこと。
-Bumble はカレントディレクトリからファームウェアを探す。
+Bumble はカレントディレクトリからファームウェアを探す。ドングルが
+1本だけなら、コマンドでも落とせる（`pair` 実行時にも、ファームウェア
+がなければ聞いてから落とす）。
+
+```powershell
+muse-win-pair firmware
+```
 
 > 注意：Bumble 0.0.236 の `bumble-rtk-fw-download` は
 > `from tools import rtk_util` の import エラーで起動しないため、
-> 上の curl で直接ダウンロードすること。
+> 上の curl か `muse-win-pair firmware` で直接ダウンロードすること。
 
 ### 3. 準備を確認する
 
@@ -178,6 +184,7 @@ muse-win-pair doctor
 muse-windows-pairing 0.1.0, Python 3.14.5 on win32
 Bumble 0.0.236, cryptography 49.0.0
 USB Bluetooth HCI devices: 2357:0604 (TP-Link UB500)
+Firmware rtl8761bu_fw.bin: found (C:\Users\<ユーザー名>\Downloads\muse-windows-pairing\muse-windows-pairing\rtl8761bu_fw.bin)
 Online (api.muse.ai): yes
 state dir: C:\Users\<ユーザー名>\AppData\Local\MuseGadgetPair (exists: False)
 pairing: gone
@@ -189,13 +196,16 @@ SDK token: none
 管理者のコマンドプロンプトで実行する。
 
 ```powershell
-muse-win-pair pair --transport usb:2357:0604
+muse-win-pair pair
 ```
 
-`--transport usb:2357:0604` はドングルを VID:PID で直接指定するもの。
-`usb:0`（既定）は「最初の Bluetooth USB デバイス」を開くため、内蔵
-アダプタがある PC では内蔵側を開こうとして失敗することがある。
-自分のドングルの VID:PID は `doctor` の表示で確認すること。
+ドングルが1本だけなら、自動でそのドングルを選ぶ（`usb:VID:PID` で
+直接指定する）。ドングルが複数ある場合は `--transport usb:VID:PID`
+で選ぶこと。自分のドングルの VID:PID は `doctor` の表示で確認できる。
+
+ペアリングを始める前に、Realtek ドングルのファームウェアがなければ
+警告が出て、ダウンロードするか聞いてくる（`--fetch-firmware` を付け
+ると聞かずに落とす。`--no-fetch-firmware` を付けると警告だけにする）。
 
 SDK トークンを聞かれたら貼り付ける（画面には表示されない）。
 `Advertising as MuseGadgetXXXXXX for up to 10 minutes.` と出れば、
@@ -260,7 +270,7 @@ SDK トークンの渡し方（優先順）：`--sdk-token-file <ファイル>`�
 | `LIBUSB_ERROR_NOT_SUPPORTED` | ドングルがまだ Windows 標準の Bluetooth ドライバのまま。Zadig で WinUSB に紐付けること。 |
 | `LIBUSB_ERROR_ACCESS` | 権限不足。管理者のコマンドプロンプトで実行すること。管理者でも続く場合は PC を**再起動**（シャットダウンではなく再起動）してからもう一度試すこと。 |
 | `LIBUSB_ERROR_ACCESS` が再起動後も続く | `usb:0` が内蔵アダプタを開いている可能性がある。`--transport usb:VID:PID` でドングルを直接指定すること。 |
-| 電話にデバイスが出ない | Realtek ドングルはファームウェア `rtl8761bu_fw.bin` が必要。手順2を参照。PC のログに `loaded FW image rtl8761bu_fw.bin` と出れば読み込めている。 |
+| 電話にデバイスが出ない | Realtek ドングルはファームウェア `rtl8761bu_fw.bin` が必要。手順2を参照（`muse-win-pair firmware` で落とせる）。PC のログに `loaded FW image rtl8761bu_fw.bin` と出れば読み込めている。 |
 | 電話にデバイスが出ない（ファームウェアあり） | `pair` の10分の有効期限が切れていないか確認する。切れていたら `pair` をもう一度。PC 名を `MG-WIN` に変えると発見されるという現場報告もある（Bumble では未検証）。 |
 | `the SDK token is not valid` | トークンの貼り付けミス。gadgets.muse.ai からコピーし直すこと。 |
 | `pip install` が `Fatal error in launcher` | `pip.exe` のランチャーが壊れている。`py -m pip install .` を使うこと。 |
@@ -303,6 +313,7 @@ src/muse_windows_pairing/
   provision.py         fetch_vms 検証 + pairing.json 保存
   state.py             Windows の状態ディレクトリ・SDK トークン・保存形式
   network.py           オンライン判定（get_device_info / wifi_scan 用）
+  firmware.py          Realtek ファームウェアの確認・ダウンロード
   _vendor/             SDK からそのまま持ってきた5ファイル（Apache-2.0）
                        （pairing.py, ble_framing.py, ble_setup.py,
                         identity.py, server_hosts.py）
@@ -333,8 +344,11 @@ tests/                 単体テスト + 偽スマホによる E2E テスト
 - ペアリング後にドングルを元に戻す手順（手順6）で Bluetooth が戻り、
   スピーカーが再び使えるようになること。
 
-未検証：
+未検証（0.2.0 の使いやすさ改善は、単体テストのみで実機では未確認）：
 
+- ドングルの自動選択、ファームウェアの事前確認・ダウンロード
+  （`muse-win-pair firmware`）、libusb エラーの案内表示。
+  PC で `pip install .` し直してから使うこと。
 - Android 14+ での `provision_v2` の 512 バイト超え書き込みは MTU
   256 制限で回避する設計だが、実機での確認はまだない。
 - PC 名を `MG-WIN` に変えると発見されるという現場報告は、WinRT 実装の
