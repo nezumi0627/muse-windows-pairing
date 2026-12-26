@@ -18,6 +18,76 @@ Bluetooth ドングルで実装した。
 `wifi_scan` → `provision_v2` → `wifi_connected` → `auth_ok` で、
 認証情報が `%LOCALAPPDATA%\MuseGadgetPair\pairing.json` に保存された。
 
+## 実機検証の記録（2026-12-26）
+
+検証した環境：
+
+- PC：Windows 11、Python 3.14.5（`py` ランチャー経由）、
+  マザーボード ASUS PRIME H270-PLUS（オンボード Bluetooth なし。
+  UB500 が PC 唯一の Bluetooth アダプタ）
+- ドングル：TP-Link UB500（Realtek RTL8761BU、VID:PID `2357:0604`）
+- スマホ：iPhone の Muse アプリ
+
+当日の流れ（13:31–13:58）：
+
+1. `pip install .` が `Fatal error in launcher: Unable to create process`
+   で失敗。Python 3.11 の `python.exe` が
+   `%LOCALAPPDATA%\Programs\Python\Python311\python.exe` に存在せず、
+   `pip.exe` のランチャーが壊れていた。`py -m pip install .` で回避。
+2. `python` が devkitPro の MSYS2 の Python
+   （`c:\devkitPro\msys2\usr\bin\python.exe`、pip なし）を指していた。
+   `py --list` で 3.14.5 が入っていることを確認し、3.14 で進めた。
+   3.11 の入れ直しは不要だった。
+3. `muse-win-pair doctor` でドングル（`2357:0604`）と
+   `Online (api.muse.ai): yes` を確認。
+4. 1回目の `pair`：`LIBUSB_ERROR_NOT_SUPPORTED [-12]`。ドングルがまだ
+   Windows 標準の Bluetooth ドライバのままだった。Zadig で WinUSB に
+   紐付けた（「TP-Link Bluetooth USB Adapter」を選択。ロジクールの
+   LIGHTSPEED Receiver やキーボードの受信機は選ばないこと）。
+5. 2回目の `pair`：`LIBUSB_ERROR_ACCESS [-3]`。管理者のコマンド
+   プロンプトで実行しても同じエラー。`-v` のログでは、デバイスの
+   open と設定の取得までは成功し、`claimInterface` で失敗していた。
+   Windows の Bluetooth スタックがインターフェースを握ったままだった。
+   PC を再起動（シャットダウンではなく再起動）したら解消した。
+6. 再起動後の `pair`：`Firmware file rtl8761bu_fw.bin not found` の警告が
+   出て、広告は出たが電話にデバイスが一切見えなかった。Realtek
+   ドングルはファームウェアがないと BLE の電波が出ない。
+   `bumble-rtk-fw-download` は Bumble 0.0.236 のバグ
+   （`from tools import rtk_util` の import エラー）で起動しないため、
+   kernel.org の linux-firmware から curl で直接ダウンロードして
+   実行フォルダに置いた。
+7. ファームウェアを入れて `pair` を再実行：`loaded FW image
+   rtl8761bu_fw.bin` が出て、電話に `MuseGadgetXXXXXX` が見えた。
+   アプリ側で承認し、`Paired.` まで到達した。
+
+成功時のログ抜粋（BLE 名・ノード ID は伏せてある）：
+
+```
+INFO bumble.drivers.rtk: loaded FW image rtl8761bu_fw.bin
+INFO muse_windows_pairing.bumble_transport: advertising as MuseGadgetXXXXXX (max MTU 256)
+Advertising as MuseGadgetXXXXXX for up to 10 minutes.
+INFO muse_windows_pairing.bumble_transport: phone connected (handle 24)
+INFO muse_windows_pairing._vendor.ble_setup: RX action: get_device_info
+INFO muse_windows_pairing._vendor.ble_setup: RX action: pairing_client_hello
+INFO muse_windows_pairing._vendor.ble_setup: TX action: pairing_ready
+INFO muse_windows_pairing._vendor.ble_setup: RX action: pairing_encrypted
+INFO muse_windows_pairing._vendor.ble_setup: RX action: pairing_client_finished (encrypted)
+INFO muse_windows_pairing._vendor.ble_setup: pairing confirmed (app consent)
+INFO muse_windows_pairing._vendor.ble_setup: RX action: wifi_scan_result (encrypted #1)
+INFO muse_windows_pairing._vendor.ble_setup: RX action: provisioning_v2 (encrypted)
+INFO muse_windows_pairing._vendor.ble_setup: TX status (encrypted #2): wifi_connecting
+INFO muse_windows_pairing._vendor.ble_setup: TX status (encrypted #3): wifi_connected
+INFO muse_windows_pairing._vendor.ble_setup: TX status (encrypted #4): auth_ok
+INFO muse_windows_pairing._vendor.ble_setup: setup complete
+Paired.
+  node id:  gadget-XXXXXX
+  saved at: 2026-12-26T14:58:07+00:00
+```
+
+ペアリング後にドングルを元に戻す手順（手順6）も同日に実機で確認済み。
+アンインストールして挿し直すと Bluetooth が戻り、スピーカーが再び
+つながるようになった。
+
 ## 前提
 
 - Windows 10 / 11（64 ビット）
@@ -49,13 +119,18 @@ pip install .
 
 - `pip install` が `Fatal error in launcher: Unable to create process`
   で失敗する場合：`pip.exe` のランチャーが壊れている（Python の場所が
-  変わったときによくある）。`python -m pip install .` を使うこと。
-  `.` を忘れずに。
-- `python` が devkitPro の MSYS2 の Python（pip なし）を指している場合：
+  変わったときによくある。実例：Python 3.11 の `python.exe` が
+  `%LOCALAPPDATA%\Programs\Python\Python311\python.exe` に存在しなかった）。
+  `python -m pip install .` を使うこと。`.` を忘れずに。
+- `python` が devkitPro の MSYS2 の Python
+  （`c:\devkitPro\msys2\usr\bin\python.exe`、pip なし）を指している場合：
   `py` ランチャーで Python 3.11 以上を指定する（`py -m pip install .`）。
   フルパスで指定してもよい。
 - `py --list` で入っている Python のバージョンを確認できる。3.14 でも
   動く。3.11 を入れ直す必要はない。
+- どの `python` が使われているか分からないときは `where python` と
+  `py --list` で確認する。MSYS2 の Python や WindowsApps のスタブを
+  掴んでいると、pip がなかったり起動しなかったりする。
 
 ## 手順
 
@@ -96,6 +171,18 @@ muse-win-pair doctor
 
 ドングルが見えていること（`USB Bluetooth HCI devices:` に
 `2357:0604` などが出ること）と、`Online (api.muse.ai): yes` を確認する。
+
+成功したときの出力例（2026-12-26、Windows 11 + Python 3.14.5）：
+
+```
+muse-windows-pairing 0.1.0, Python 3.14.5 on win32
+Bumble 0.0.236, cryptography 49.0.0
+USB Bluetooth HCI devices: 2357:0604 (TP-Link UB500)
+Online (api.muse.ai): yes
+state dir: C:\Users\<ユーザー名>\AppData\Local\MuseGadgetPair (exists: False)
+pairing: gone
+SDK token: none
+```
 
 ### 4. ペアリングする（10分間アドバタイズする）
 
@@ -158,6 +245,10 @@ SDK トークンの渡し方（優先順）：`--sdk-token-file <ファイル>`�
    アンインストールする。
 4. ドングルを抜いて、もう一度挿す。Windows が標準の Bluetooth
    ドライバを入れ直す。
+
+2026-12-26 に実機で確認済み：この手順で Bluetooth が戻り、
+スピーカーが再びつながるようになった。挿し直しても戻らない場合は、
+デバイスマネージャーの Bluetooth の項目にアダプタが出ているか確認する。
 
 認証情報は `%LOCALAPPDATA%\MuseGadgetPair\pairing.json` に残るので、
 ペアリングが解除されることはない。
@@ -239,6 +330,8 @@ tests/                 単体テスト + 偽スマホによる E2E テスト
   まで確認。`provision_v2` の `fetch_vms` 検証も通った。
 - Realtek ドングルはファームウェア `rtl8761bu_fw.bin` がないと
   電話に広告が届かないこと。
+- ペアリング後にドングルを元に戻す手順（手順6）で Bluetooth が戻り、
+  スピーカーが再び使えるようになること。
 
 未検証：
 
