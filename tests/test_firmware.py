@@ -133,7 +133,8 @@ def test_resolve_transport_explicit_unchanged():
 
 def test_resolve_transport_single_dongle(monkeypatch, capsys):
     monkeypatch.setattr(
-        cli, "_usb_bt_devices", lambda: [("2357:0604", "TP-Link UB500")]
+        "muse_windows_pairing.dongles.list_usb_bluetooth",
+        lambda: [("2357:0604", "TP-Link UB500")],
     )
     transport, vid_pid = cli.resolve_transport(_args())
     assert (transport, vid_pid) == ("usb:2357:0604", "2357:0604")
@@ -142,8 +143,7 @@ def test_resolve_transport_single_dongle(monkeypatch, capsys):
 
 def test_resolve_transport_several_dongles(monkeypatch):
     monkeypatch.setattr(
-        cli,
-        "_usb_bt_devices",
+        "muse_windows_pairing.dongles.list_usb_bluetooth",
         lambda: [("2357:0604", "TP-Link UB500"), ("0bda:b812", "Realtek")],
     )
     with pytest.raises(SystemExit):
@@ -151,6 +151,72 @@ def test_resolve_transport_several_dongles(monkeypatch):
 
 
 def test_resolve_transport_none(monkeypatch):
-    monkeypatch.setattr(cli, "_usb_bt_devices", lambda: [])
+    monkeypatch.setattr(
+        "muse_windows_pairing.dongles.list_usb_bluetooth", lambda: []
+    )
     with pytest.raises(SystemExit):
         cli.resolve_transport(_args())
+
+
+# -- dongle selection ---------------------------------------------------------
+
+
+def test_pick_dongle_preferred_needs_no_listing(monkeypatch):
+    monkeypatch.setattr(
+        "muse_windows_pairing.dongles.list_usb_bluetooth",
+        lambda: (_ for _ in ()).throw(AssertionError("must not list")),
+    )
+    from muse_windows_pairing import dongles
+
+    assert dongles.pick_dongle("2357:0604", "--dongle") == ("2357:0604", "")
+    assert dongles.pick_dongle("2357:0604".upper(), "--dongle")[0] == "2357:0604"
+
+
+def test_pick_dongle_several_asks_for_flag(monkeypatch, capsys):
+    monkeypatch.setattr(
+        "muse_windows_pairing.dongles.list_usb_bluetooth",
+        lambda: [("2357:0604", "A"), ("0bda:b812", "B")],
+    )
+    from muse_windows_pairing import dongles
+
+    with pytest.raises(SystemExit):
+        dongles.pick_dongle(None, "--dongle")
+    assert "--dongle" in capsys.readouterr().err
+
+
+def test_vid_pid_from_transport():
+    assert cli._vid_pid_from_transport("usb:2357:0604") == "2357:0604"
+    assert cli._vid_pid_from_transport("usb:0") is None
+    assert cli._vid_pid_from_transport("serial:/dev/ttyUSB0") is None
+
+
+# -- pairing guards and reporting ----------------------------------------------
+
+_VALID_PAIRING = {
+    "access_token": "tok",
+    "refresh_token": "ref",
+    "access_token_saved_at": 1766720000,
+    "node_id": "gadget-abcdef",
+}
+
+
+def test_check_repair_allowed(tmp_path):
+    from muse_windows_pairing import state
+
+    assert cli._check_repair_allowed(tmp_path, force=False) is True
+    state.save_json("pairing.json", _VALID_PAIRING, tmp_path)
+    assert cli._check_repair_allowed(tmp_path, force=False) is False
+    assert cli._check_repair_allowed(tmp_path, force=True) is True
+
+
+def test_report_paired_valid(tmp_path, capsys):
+    from muse_windows_pairing import state
+
+    state.save_json("pairing.json", _VALID_PAIRING, tmp_path)
+    assert cli._report_paired(tmp_path) == 0
+    assert "Paired." in capsys.readouterr().out
+
+
+def test_report_paired_gone(tmp_path, capsys):
+    assert cli._report_paired(tmp_path) == 1
+    assert "without a saved pairing" in capsys.readouterr().err

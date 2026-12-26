@@ -19,7 +19,7 @@ from pathlib import Path
 from bumble.device import Device, DeviceConfiguration
 from bumble.transport import open_transport_or_link
 
-from muse_windows_pairing import __version__, firmware, provision, state
+from muse_windows_pairing import __version__, dongles, firmware, provision, state
 from muse_windows_pairing._vendor.ble_setup import SetupController
 from muse_windows_pairing._vendor.identity import load_or_create
 from muse_windows_pairing._vendor.pairing import PairingSession
@@ -86,28 +86,11 @@ def _explain_open_error(exc: BaseException) -> str | None:
     return None
 
 
-def _usb_bt_devices() -> list[tuple[str, str]]:
-    """USB Bluetooth HCI devices, as (VID:PID, description) pairs."""
-    try:
-        import usb1
-    except ImportError:
-        return []
-    found = []
-    with usb1.USBContext() as ctx:
-        for dev in ctx.getDeviceList(skip_on_error=True):
-            # Bluetooth HCI: class 0xE0, subclass 0x01, protocol 0x01.
-            if (
-                dev.getDeviceClass() == 0xE0
-                and dev.getDeviceSubClass() == 0x01
-                and dev.getDeviceProtocol() == 0x01
-            ):
-                try:
-                    product = dev.getProduct() or ""
-                except usb1.USBError:
-                    product = ""
-                vid_pid = f"{dev.getVendorID():04x}:{dev.getProductID():04x}"
-                found.append((vid_pid, product.strip()))
-    return found
+def _vid_pid_from_transport(spec: str) -> str | None:
+    """The VID:PID in a ``usb:VID:PID`` transport spec, or None."""
+    if spec.startswith("usb:") and ":" in spec[4:]:
+        return spec[4:].lower()
+    return None
 
 
 def resolve_transport(args) -> tuple[str, str | None]:
@@ -118,28 +101,9 @@ def resolve_transport(args) -> tuple[str, str | None]:
     by mistake. With several dongles the user must pick one.
     """
     if args.transport != DEFAULT_TRANSPORT:
-        vid_pid = None
-        if args.transport.startswith("usb:") and ":" in args.transport[4:]:
-            vid_pid = args.transport[4:].lower()
-        return args.transport, vid_pid
-    devices = _usb_bt_devices()
-    if len(devices) == 1:
-        vid_pid, desc = devices[0]
-        print(f"Using dongle usb:{vid_pid} ({desc or 'USB Bluetooth'}).")
-        return f"usb:{vid_pid}", vid_pid
-    if not devices:
-        print(
-            "error: no USB Bluetooth dongle found.\n"
-            "  Plug in a dedicated USB Bluetooth dongle, bind it to WinUSB\n"
-            "  with Zadig, and run `muse-win-pair doctor`.",
-            file=sys.stderr,
-        )
-        raise SystemExit(2)
-    print("error: more than one USB Bluetooth dongle found:", file=sys.stderr)
-    for vid_pid, desc in devices:
-        print(f"  usb:{vid_pid} {desc}", file=sys.stderr)
-    print("Pick one with --transport usb:VID:PID.", file=sys.stderr)
-    raise SystemExit(2)
+        return args.transport, _vid_pid_from_transport(args.transport)
+    vid_pid, _desc = dongles.pick_dongle(None, "--transport")
+    return f"usb:{vid_pid}", vid_pid
 
 
 def _ensure_firmware(args, vid_pid: str | None) -> None:
@@ -180,7 +144,8 @@ def _ensure_firmware(args, vid_pid: str | None) -> None:
         print(f"Downloaded {name} ({path.stat().st_size} bytes).")
 
 
-async def _pair_async(args, directory: Path, sdk_token: str) -> int:
+def _build_pairing(directory: Path, sdk_token: str):
+    """The device identity and pairing session for this PC."""
     ident = load_or_create(directory)
     pairing = PairingSession(
         node_id=ident.setup_node_id,
@@ -189,6 +154,48 @@ async def _pair_async(args, directory: Path, sdk_token: str) -> int:
         firmware_version=__version__,
         sdk_token=sdk_token,
     )
+    return ident, pairing
+
+
+def _print_advertising_banner(ble_name: str, timeout_s: int) -> None:
+    print(f"Advertising as {ble_name} for up to {timeout_s // 60} minutes.")
+    print(
+        "In the Muse app: turn on Developer Mode and "
+        '"Allow community devices", then add a device and pick '
+        f"{ble_name}."
+    )
+    print("Press Ctrl+C to stop.")
+
+
+def _report_paired(directory: Path) -> int:
+    """Report the saved pairing after ``pair`` finishes, or its absence."""
+    pairing_state, saved = state.pairing_state(directory)
+    if pairing_state == state.VALID and saved is not None:
+        saved_at = saved.get("access_token_saved_at")
+        when = (
+            datetime.fromtimestamp(saved_at, tz=timezone.utc).isoformat()
+            if isinstance(saved_at, (int, float))
+            else "unknown"
+        )
+        print("Paired.")
+        print(f"  node id:  {saved.get('node_id')}")
+        print(f"  saved at: {when}")
+        print(f"  SDK token: {saved.get('sdk_token_hint', 'none')}")
+        print()
+        print("Chat from Windows needs a client that speaks the Gadget SDK")
+        print("protocol with these credentials (muse-client is macOS-only).")
+        print(f'Credentials: "{directory}"')
+        return 0
+    print(
+        "Pairing finished without a saved pairing "
+        f"(state: {pairing_state}). Run `muse-win-pair doctor` and try again.",
+        file=sys.stderr,
+    )
+    return 1
+
+
+async def _pair_async(args, directory: Path, sdk_token: str) -> int:
+    ident, pairing = _build_pairing(directory, sdk_token)
     network = SystemNetwork()
     completed = threading.Event()
 
@@ -230,16 +237,7 @@ async def _pair_async(args, directory: Path, sdk_token: str) -> int:
             try:
                 await transport.open()
                 network.start(wait_s=5)
-                print(
-                    f"Advertising as {ident.ble_name} for up to "
-                    f"{args.timeout // 60} minutes."
-                )
-                print(
-                    "In the Muse app: turn on Developer Mode and "
-                    '"Allow community devices", then add a device and pick '
-                    f"{ident.ble_name}."
-                )
-                print("Press Ctrl+C to stop.")
+                _print_advertising_banner(ident.ble_name, args.timeout)
                 controller.start()
                 done = await loop.run_in_executor(
                     None, completed.wait, args.timeout
@@ -270,47 +268,33 @@ async def _pair_async(args, directory: Path, sdk_token: str) -> int:
             )
         return 1
 
+    return _report_paired(directory)
+
+
+def _check_repair_allowed(directory: Path, force: bool) -> bool:
+    """False when a valid pairing already exists and --force was not given."""
+    if force:
+        return True
     pairing_state, saved = state.pairing_state(directory)
-    if pairing_state == state.VALID and saved is not None:
-        saved_at = saved.get("access_token_saved_at")
-        when = (
-            datetime.fromtimestamp(saved_at, tz=timezone.utc).isoformat()
-            if isinstance(saved_at, (int, float))
-            else "unknown"
+    if pairing_state == state.VALID:
+        print(
+            f"Already paired (node id {saved.get('node_id')}). "
+            "Use --force to pair again, or `muse-win-pair unpair` first."
         )
-        print("Paired.")
-        print(f"  node id:  {saved.get('node_id')}")
-        print(f"  saved at: {when}")
-        print(f"  SDK token: {saved.get('sdk_token_hint', 'none')}")
-        print()
-        print("Chat from Windows needs a client that speaks the Gadget SDK")
-        print("protocol with these credentials (muse-client is macOS-only).")
-        print(f'Credentials: "{directory}"')
-        return 0
-    print(
-        "Pairing finished without a saved pairing "
-        f"(state: {pairing_state}). Run `muse-win-pair doctor` and try again.",
-        file=sys.stderr,
-    )
-    return 1
+        return False
+    if pairing_state == state.UNCLEAR:
+        print(
+            "warning: the saved pairing could not be read; "
+            "pairing again would replace it",
+            file=sys.stderr,
+        )
+    return True
 
 
 def cmd_pair(args) -> int:
     directory = Path(args.credentials_dir or state.state_dir())
-    if not args.force:
-        pairing_state, saved = state.pairing_state(directory)
-        if pairing_state == state.VALID:
-            print(
-                f"Already paired (node id {saved.get('node_id')}). "
-                "Use --force to pair again, or `muse-win-pair unpair` first."
-            )
-            return 0
-        if pairing_state == state.UNCLEAR:
-            print(
-                "warning: the saved pairing could not be read; "
-                "pairing again would replace it",
-                file=sys.stderr,
-            )
+    if not _check_repair_allowed(directory, args.force):
+        return 0
     args.transport, vid_pid = resolve_transport(args)
     _ensure_firmware(args, vid_pid)
     sdk_token = _read_sdk_token(args, directory)
@@ -363,41 +347,15 @@ def cmd_info(args) -> int:
 
 def cmd_firmware(args) -> int:
     """Download the Realtek firmware blob for the dongle."""
-    if args.dongle:
-        vid_pid = args.dongle.lower()
-        name = firmware.KNOWN_DONGLES.get(vid_pid)
-        if name is None:
-            print(
-                f"error: unknown dongle {vid_pid}; known: "
-                + ", ".join(sorted(firmware.KNOWN_DONGLES)),
-                file=sys.stderr,
-            )
-            return 2
-    else:
-        devices = _usb_bt_devices()
-        if len(devices) == 1:
-            vid_pid, _desc = devices[0]
-            name = firmware.KNOWN_DONGLES.get(vid_pid)
-            if name is None:
-                print(
-                    f"error: dongle usb:{vid_pid} is not a known Realtek model; "
-                    "download the matching rtl*_fw.bin by hand (see README).",
-                    file=sys.stderr,
-                )
-                return 2
-        elif not devices:
-            print(
-                "error: no USB Bluetooth dongle found. Plug one in first.",
-                file=sys.stderr,
-            )
-            return 2
-        else:
-            print(
-                "error: more than one USB Bluetooth dongle found; "
-                "pick one with --dongle VID:PID.",
-                file=sys.stderr,
-            )
-            return 2
+    vid_pid, _desc = dongles.pick_dongle(args.dongle, "--dongle")
+    name = firmware.KNOWN_DONGLES.get(vid_pid)
+    if name is None:
+        print(
+            f"error: dongle usb:{vid_pid} is not a known Realtek model; "
+            "download the matching rtl*_fw.bin by hand (see README).",
+            file=sys.stderr,
+        )
+        return 2
     if not args.force:
         found = firmware.find_firmware(name)
         if found is not None:
@@ -410,6 +368,34 @@ def cmd_firmware(args) -> int:
         return 1
     print(f"Downloaded {name} to {path} ({path.stat().st_size} bytes).")
     return 0
+
+
+def _report_dongles() -> None:
+    """Detected USB Bluetooth dongles and their firmware status."""
+    devices = dongles.list_usb_bluetooth()
+    if not devices:
+        print(
+            "USB Bluetooth HCI devices: none found.\n"
+            "  Plug in a dedicated USB Bluetooth dongle (the built-in adapter\n"
+            "  cannot be taken over while Windows uses it), then bind it to\n"
+            "  WinUSB with Zadig and run this again."
+        )
+        return
+    print("USB Bluetooth HCI devices:")
+    for vid_pid, desc in devices:
+        print(f"  {vid_pid} {desc}".rstrip())
+    for vid_pid, _desc in devices:
+        name = firmware.KNOWN_DONGLES.get(vid_pid)
+        if name is None:
+            continue
+        found = firmware.find_firmware(name)
+        if found is not None:
+            print(f"Firmware {name}: found ({found})")
+        else:
+            print(
+                f"Firmware {name}: MISSING – the phone will not see this PC.\n"
+                "  Run `muse-win-pair firmware` to download it."
+            )
 
 
 def cmd_doctor(args) -> int:
@@ -428,30 +414,7 @@ def cmd_doctor(args) -> int:
     except ImportError:
         print("cryptography: NOT INSTALLED")
 
-    devices = _usb_bt_devices()
-    if devices:
-        print("USB Bluetooth HCI devices:")
-        for vid_pid, desc in devices:
-            print(f"  {vid_pid} {desc}".rstrip())
-        for vid_pid, _desc in devices:
-            name = firmware.KNOWN_DONGLES.get(vid_pid)
-            if name is None:
-                continue
-            found = firmware.find_firmware(name)
-            if found is not None:
-                print(f"Firmware {name}: found ({found})")
-            else:
-                print(
-                    f"Firmware {name}: MISSING – the phone will not see this PC.\n"
-                    "  Run `muse-win-pair firmware` to download it."
-                )
-    else:
-        print(
-            "USB Bluetooth HCI devices: none found.\n"
-            "  Plug in a dedicated USB Bluetooth dongle (the built-in adapter\n"
-            "  cannot be taken over while Windows uses it), then bind it to\n"
-            "  WinUSB with Zadig and run this again."
-        )
+    _report_dongles()
 
     print(f"Online (api.muse.ai): {'yes' if is_online() else 'no'}")
     directory = Path(args.credentials_dir or state.state_dir())

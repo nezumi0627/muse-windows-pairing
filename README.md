@@ -308,12 +308,13 @@ SDK トークンの渡し方（優先順）：`--sdk-token-file <ファイル>`�
 
 ```
 src/muse_windows_pairing/
-  cli.py               pair / unpair / info / doctor
+  cli.py               pair / unpair / info / doctor / firmware
   bumble_transport.py  Bumble GATT サーバー（ble_setup.Transport 実装）
   provision.py         fetch_vms 検証 + pairing.json 保存
   state.py             Windows の状態ディレクトリ・SDK トークン・保存形式
   network.py           オンライン判定（get_device_info / wifi_scan 用）
   firmware.py          Realtek ファームウェアの確認・ダウンロード
+  dongles.py           USB Bluetooth ドングルの検出・選択
   _vendor/             SDK からそのまま持ってきた5ファイル（Apache-2.0）
                        （pairing.py, ble_framing.py, ble_setup.py,
                         identity.py, server_hosts.py）
