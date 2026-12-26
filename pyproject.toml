@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "muse-windows-pairing"
+version = "0.1.0"
+description = "Pair a Windows PC with the Muse app over BLE (Muse Gadget SDK protocol)"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    "bumble==0.0.236",
+    "cryptography>=42",
+]
+
+[project.scripts]
+muse-win-pair = "muse_windows_pairing.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
