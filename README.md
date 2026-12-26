@@ -136,7 +136,7 @@ pip install .
 
 ### 1. ドングルを WinUSB に紐付ける（Zadig）
 
-1. Zadig（https://zadig.akeo.ie/）を**管理者として実行**する。
+1. [Zadig](https://zadig.akeo.ie/)を**管理者として実行**する。
 2. Options → List All Devices にチェックを入れる。
 3. 一覧からドングルを選ぶ（例：TP-Link Bluetooth USB Adapter）。
    **ロジクールの LIGHTSPEED Receiver やキーボードの受信機を選ばないこと。**
